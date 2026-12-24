@@ -5,7 +5,6 @@ perms = '''<uses-permission android:name="android.permission.INTERNET"/>
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED"/>
     <uses-permission android:name="android.permission.VIBRATE"/>
-    <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT"/>
     <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM"/>
     <uses-permission android:name="android.permission.USE_EXACT_ALARM"/>
     '''
@@ -71,11 +70,6 @@ if os.path.exists('android/key.properties'):
     print('using fixed release signing key')
 else:
     print('WARNING: no key.properties - signing with temporary debug key')
-
-# السماح بظهور التطبيق فوق شاشة القفل عند التنبيه
-s = open(m, encoding='utf-8').read()
-s = s.replace('<activity', '<activity android:showWhenLocked="true" android:turnScreenOn="true"', 1)
-open(m, 'w', encoding='utf-8').write(s)
 
 # صوت التنبيه: إن وُجد ملف صوتي مسجّل في مجلد sound يُستعمل، وإلا تُولَّد نغمة جرس
 import shutil, wave, struct, math
