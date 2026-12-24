@@ -3,6 +3,8 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+permissions:
+  contents: write
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -30,7 +32,9 @@ jobs:
       - run: python3 tools/patch_android.py
       - run: flutter pub get
       - run: flutter build apk --release --dart-define=CONFIG_URL=${{ secrets.CONFIG_URL }} --dart-define=AUDIO_BASE_URL=${{ secrets.AUDIO_BASE_URL }}
-      - uses: actions/upload-artifact@v4
-        with:
-          name: wird-apk
-          path: build/app/outputs/flutter-apk/app-release.apk
+      - name: Publish APK to Releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp build/app/outputs/flutter-apk/app-release.apk wird.apk
+          gh release create "build-${{ github.run_number }}" wird.apk --title "ورد الفجر - بناء ${{ github.run_number }}" --notes "APK" --target "${{ github.sha }}"
