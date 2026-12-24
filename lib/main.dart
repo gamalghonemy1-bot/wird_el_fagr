@@ -745,42 +745,6 @@ class _HomePageState extends State<HomePage> {
     if (mounted) setState(() {});
   }
 
-  Future<void> _markDone() async {
-    await recordDone();
-    if (!mounted) return;
-    setState(() => done = true);
-    await _loadLog();
-    if (!mounted) return;
-    ScaffoldMessenger.of(context)
-        .showSnackBar(const SnackBar(content: Text('تقبّل الله منك. تم تسجيل الإنجاز.')));
-  }
-
-  Widget _logCard() {
-    return Container(
-      padding: const EdgeInsets.fromLTRB(18, 16, 18, 4),
-      decoration: BoxDecoration(
-        color: C.card,
-        borderRadius: BorderRadius.circular(18),
-        border: Border.all(color: C.line),
-      ),
-      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        const Text('سجل الإنجاز', style: TextStyle(fontSize: 22, color: C.gold)),
-        const SizedBox(height: 10),
-        for (final e in log)
-          Container(
-            padding: const EdgeInsets.symmetric(vertical: 13),
-            decoration: const BoxDecoration(border: Border(top: BorderSide(color: C.line))),
-            child: Row(children: [
-              Text(e.key, style: const TextStyle(fontSize: 19, color: C.ink)),
-              const Spacer(),
-              Text(e.value ? 'تم √' : 'لم يتم',
-                  style: TextStyle(fontSize: 18, color: e.value ? C.gold : C.mute)),
-            ]),
-          ),
-      ]),
-    );
-  }
-
   @override
   Widget build(BuildContext context) {
     final tracks = (data?['tracks'] as List?) ?? [];
