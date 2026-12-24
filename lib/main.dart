@@ -11,12 +11,6 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:timezone/data/latest.dart' as tzdata;
 import 'package:timezone/timezone.dart' as tz;
 
-// يُمرَّر من --dart-define=SUPABASE_URL=... (Secret في GitHub)، وإن كان فارغًا تُستعمل القيمة الافتراضية.
-const _envUrl = String.fromEnvironment('SUPABASE_URL');
-final supabaseUrl = (_envUrl.isNotEmpty ? _envUrl : 'https://ijspiqrrqccdsvrlkmol.supabase.co')
-    .replaceAll(RegExp(r'/+$'), '');
-const bucket = 'sync-wird'; // يجب أن يطابق BUCKET في الدالة
-const functionName = 'bright-function'; // اسم الدالة كما تظهر في Supabase > Edge Functions
 const doneText = 'الحمد لله الذي بنعمته تتم الصالحات';
 const postponedBody = 'حان موعد المراجعة المؤجلة. هل راجعت وردك؟';
 
@@ -278,37 +272,136 @@ Future<File> audioFile(String day, String name) async {
 // هل ملف اليوم يحوي المسارات الثلاثة؟
 bool dailyComplete(String body) {
   try {
-    return ((jsonDecode(body)['tracks'] as List?)?.length ?? 0) >= 3;
+    final j = jsonDecode(body);
+    return j['v'] == 2 && ((j['tracks'] as List?)?.length ?? 0) >= 3;
   } catch (_) {
     return false;
   }
 }
 
-// الملف العام أولًا؛ وإن لم يوجد أو كان ناقصًا نطلب من الدالة بناءه الآن
-// (فلا يهم وقت رفع الصوت، ويعمل للأيام السابقة أيضًا).
+const _trackDefs = [
+  {'key': 'ayat', 'title': 'الآيات'},
+  {'key': 'tafsir', 'title': 'التفسير'},
+  {'key': 'hadith', 'title': 'الحديث الشريف'},
+];
+
+// ---------- عنوان الاستضافة (قابل للتغيير دون تحديث التطبيق) ----------
+// CONFIG_URL: رابط ملف JSON صغير فيه {"audio_base_url": "..."}؛ يُقرأ عند تشغيل التطبيق ويُحفظ على الجهاز.
+// AUDIO_BASE_URL: قيمة احتياطية تُحدَّد وقت البناء.
+const _envConfigUrl = String.fromEnvironment('CONFIG_URL');
+const _envBaseUrl = String.fromEnvironment('AUDIO_BASE_URL');
+String? _audioBase;
+
+String _trimSlash(String s) => s.trim().replaceAll(RegExp(r'/+$'), '');
+
+Future<String> audioBaseUrl() async {
+  final cached = _audioBase;
+  if (cached != null) return cached;
+  final p = await SharedPreferences.getInstance();
+  String? base;
+  if (_envConfigUrl.isNotEmpty) {
+    try {
+      final r = await http.get(Uri.parse(_envConfigUrl)).timeout(const Duration(seconds: 8));
+      if (r.statusCode == 200) {
+        final v = jsonDecode(utf8.decode(r.bodyBytes))['audio_base_url'];
+        if (v is String && v.trim().isNotEmpty) {
+          base = _trimSlash(v);
+          await p.setString('cfg_base', base);
+        }
+      }
+    } catch (_) {}
+  }
+  base ??= p.getString('cfg_base');
+  if (base == null && _envBaseUrl.isNotEmpty) base = _trimSlash(_envBaseUrl);
+  base ??= 'https://github.com/gamalghonemy1-bot/wird_el_youm/releases/download';
+  return _audioBase = base;
+}
+
+// هل الرابط موجود؟ نطلب أول بايت فقط ونغلق الاتصال دون قراءة الملف.
+Future<bool> _exists(String url) async {
+  final c = http.Client();
+  try {
+    final req = http.Request('GET', Uri.parse(url))..headers['Range'] = 'bytes=0-0';
+    final res = await c.send(req).timeout(const Duration(seconds: 15));
+    return res.statusCode == 200 || res.statusCode == 206;
+  } finally {
+    c.close();
+  }
+}
+
+// يبني JSON ورد اليوم: BASE/<التاريخ>/ayat.ogg و tafsir.ogg و hadith.ogg
+// يرجع null إن لم توجد ملفات، ويرمي خطأ عند انقطاع الاتصال أو نقص الإعدادات.
 Future<String?> fetchDaily(String key) async {
-  String? body;
-  Object? netErr;
-  try {
-    final r = await http
-        .get(Uri.parse('$supabaseUrl/storage/v1/object/public/$bucket/daily/$key.json'))
-        .timeout(const Duration(seconds: 20));
-    if (r.statusCode == 200) body = utf8.decode(r.bodyBytes);
-  } catch (e) {
-    netErr = e;
+  final base = await audioBaseUrl();
+  final found = await Future.wait(_trackDefs.map((t) async {
+    final k = t['key']!;
+    final url = '$base/$key/$k.ogg';
+    if (!await _exists(url)) return null;
+    return <String, String>{'key': k, 'title': t['title']!, 'url': url};
+  }));
+  final tracks = found.whereType<Map<String, String>>().toList();
+  if (tracks.isEmpty) return null;
+  return jsonEncode({'v': 2, 'date': key, 'tracks': tracks});
+}
+
+// ---------- تحميل اليوم (الملفات الثلاثة معًا، مرة واحدة) ----------
+final Map<String, Future<void>> _dayDownloads = {};
+
+// استدعاءات متزامنة لنفس اليوم تشترك في تحميل واحد.
+Future<void> ensureDay(String day, List tracks) {
+  // ملاحظة: دالة whenComplete يجب ألا ترجع قيمة (remove يرجع نفس الـ Future فيعلّق الانتظار)
+  return _dayDownloads[day] ??= _downloadDay(day, tracks).whenComplete(() {
+    _dayDownloads.remove(day);
+  });
+}
+
+Future<void> _downloadDay(String day, List tracks) async {
+  for (final t in tracks) {
+    if (t is! Map) continue;
+    final af = await audioFile(day, t['key']);
+    if (await af.exists() && await af.length() > 0) continue;
+    final r = await http.get(Uri.parse(t['url'])).timeout(const Duration(seconds: 120));
+    if (r.statusCode == 200 && r.bodyBytes.isNotEmpty) {
+      final tmp = File('${af.path}.part');
+      await tmp.writeAsBytes(r.bodyBytes, flush: true);
+      await tmp.rename(af.path);
+    }
   }
-  if (body != null && dailyComplete(body)) return body;
+}
+
+// يمسح من الجهاز ملفات الأيام الأقدم من keepDays (تُحمَّل مجددًا إن فُتحت).
+Future<void> cleanupOldDays({int keepDays = 60}) async {
   try {
-    final r = await http
-        .get(Uri.parse('$supabaseUrl/functions/v1/$functionName?date=$key'))
-        .timeout(const Duration(seconds: 25));
-    if (r.statusCode == 200) return utf8.decode(r.bodyBytes);
-    netErr = null; // الخادم ردّ (لا ملفات بعد) فليس انقطاع اتصال
-  } catch (e) {
-    netErr ??= e;
+    final dir = await getApplicationDocumentsDirectory();
+    final cutoff = dayKey(DateTime.now().subtract(Duration(days: keepDays)));
+    final re = RegExp(r'^wird_(\d{4}-\d{2}-\d{2})(_[a-z]+\.audio(\.part)?|\.json)$');
+    await for (final e in dir.list()) {
+      if (e is! File) continue;
+      final m = re.firstMatch(e.uri.pathSegments.last);
+      if (m != null && m.group(1)!.compareTo(cutoff) < 0) {
+        try {
+          await e.delete();
+        } catch (_) {}
+      }
+    }
+  } catch (_) {}
+}
+
+// يحمّل المسار من الملف المحلي؛ وإن كان تالفًا يحذفه ويشغّل من الرابط
+// (فيُعاد تحميله سليمًا في المزامنة التالية بدل أن يبقى التالف للأبد).
+Future<void> loadTrack(AudioPlayer player, String day, Map t) async {
+  final af = await audioFile(day, t['key']);
+  if (await af.exists()) {
+    try {
+      await player.setFilePath(af.path);
+      return;
+    } catch (_) {
+      try {
+        await af.delete();
+      } catch (_) {}
+    }
   }
-  if (body == null && netErr != null) throw netErr;
-  return body;
+  await player.setUrl(t['url']);
 }
 
 // ---------- بدء التطبيق ----------
@@ -491,12 +584,7 @@ class _ReminderScreenState extends State<ReminderScreen> {
       final tracks = (jsonDecode(await f.readAsString())['tracks'] as List?) ?? [];
       if (tracks.isEmpty) return;
       final t = tracks.first as Map;
-      final af = await audioFile(key, t['key']);
-      if (await af.exists()) {
-        await player.setFilePath(af.path);
-      } else {
-        await player.setUrl(t['url']);
-      }
+      await loadTrack(player, key, t);
       await player.play();
     } catch (_) {}
   }
@@ -624,6 +712,7 @@ class _HomePageState extends State<HomePage> {
   @override
   void initState() {
     super.initState();
+    cleanupOldDays();
     _load();
   }
 
@@ -646,13 +735,7 @@ class _HomePageState extends State<HomePage> {
         data = jsonDecode(body);
         status = '';
         if (mounted) setState(() {});
-        for (final t in (data!['tracks'] as List? ?? [])) {
-          final af = await audioFile(key, t['key']);
-          if (!await af.exists()) {
-            final ar = await http.get(Uri.parse(t['url']));
-            if (ar.statusCode == 200) await af.writeAsBytes(ar.bodyBytes);
-          }
-        }
+        await ensureDay(key, (data!['tracks'] as List?) ?? []);
       } else if (data == null) {
         status = 'لم يُرفع ورد اليوم بعد.';
       }
@@ -660,6 +743,42 @@ class _HomePageState extends State<HomePage> {
       if (data == null) status = 'تعذر الاتصال بالخادم.\n\n$e';
     }
     if (mounted) setState(() {});
+  }
+
+  Future<void> _markDone() async {
+    await recordDone();
+    if (!mounted) return;
+    setState(() => done = true);
+    await _loadLog();
+    if (!mounted) return;
+    ScaffoldMessenger.of(context)
+        .showSnackBar(const SnackBar(content: Text('تقبّل الله منك. تم تسجيل الإنجاز.')));
+  }
+
+  Widget _logCard() {
+    return Container(
+      padding: const EdgeInsets.fromLTRB(18, 16, 18, 4),
+      decoration: BoxDecoration(
+        color: C.card,
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(color: C.line),
+      ),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        const Text('سجل الإنجاز', style: TextStyle(fontSize: 22, color: C.gold)),
+        const SizedBox(height: 10),
+        for (final e in log)
+          Container(
+            padding: const EdgeInsets.symmetric(vertical: 13),
+            decoration: const BoxDecoration(border: Border(top: BorderSide(color: C.line))),
+            child: Row(children: [
+              Text(e.key, style: const TextStyle(fontSize: 19, color: C.ink)),
+              const Spacer(),
+              Text(e.value ? 'تم √' : 'لم يتم',
+                  style: TextStyle(fontSize: 18, color: e.value ? C.gold : C.mute)),
+            ]),
+          ),
+      ]),
+    );
   }
 
   @override
@@ -748,6 +867,8 @@ class TrackList extends StatefulWidget {
 class _TrackListState extends State<TrackList> {
   final player = AudioPlayer();
   String? current;
+  String? preparingKey;
+  bool _downloaded = false;
 
   @override
   void dispose() {
@@ -763,12 +884,17 @@ class _TrackListState extends State<TrackList> {
       return;
     }
     try {
-      final af = await audioFile(widget.day, name);
-      if (await af.exists()) {
-        await player.setFilePath(af.path);
-      } else {
-        await player.setUrl(t['url']);
+      if (!_downloaded) {
+        // أول تشغيل ليوم: نحمّل الملفات الثلاثة معًا ثم نشغّل من الجهاز
+        setState(() => preparingKey = name);
+        try {
+          await ensureDay(widget.day, widget.tracks);
+          _downloaded = true;
+        } catch (_) {}
+        if (!mounted) return;
+        setState(() => preparingKey = null);
       }
+      await loadTrack(player, widget.day, t);
       current = name;
       final other = _activePlayer;
       if (other != null && !identical(other, player)) await other.pause();
@@ -806,7 +932,7 @@ class _TrackListState extends State<TrackList> {
               ),
               InkWell(
                 customBorder: const CircleBorder(),
-                onTap: () => _toggle(t),
+                onTap: preparingKey != null ? null : () => _toggle(t),
                 child: Container(
                   width: 46,
                   height: 46,
@@ -815,8 +941,12 @@ class _TrackListState extends State<TrackList> {
                     color: playing ? C.gold : Colors.transparent,
                     border: Border.all(color: C.gold, width: 1.5),
                   ),
-                  child: Icon(playing ? Icons.pause : Icons.play_arrow,
-                      size: 24, color: playing ? C.bg : C.gold),
+                  child: preparingKey == t['key']
+                      ? const Padding(
+                          padding: EdgeInsets.all(11),
+                          child: CircularProgressIndicator(strokeWidth: 2, color: C.gold))
+                      : Icon(playing ? Icons.pause : Icons.play_arrow,
+                          size: 24, color: playing ? C.bg : C.gold),
                 ),
               ),
             ]),
