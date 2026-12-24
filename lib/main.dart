@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'package:adhan/adhan.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
@@ -10,20 +11,66 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:timezone/data/latest.dart' as tzdata;
 import 'package:timezone/timezone.dart' as tz;
 
-// تُمرَّر من --dart-define (Secrets في GitHub): CONFIG_URL رابط config.json، و AUDIO_BASE_URL احتياطي.
-const _configUrl = String.fromEnvironment('CONFIG_URL');
-const _envAudioBase = String.fromEnvironment('AUDIO_BASE_URL');
-const audioExt = 'ogg';
-const trackDefs = [
-  {'key': 'ayat', 'title': 'الآيات'},
-  {'key': 'tafsir', 'title': 'التفسير'},
-  {'key': 'hadith', 'title': 'الحديث الشريف'},
-];
+// يُمرَّر من --dart-define=SUPABASE_URL=... (Secret في GitHub)، وإن كان فارغًا تُستعمل القيمة الافتراضية.
+const _envUrl = String.fromEnvironment('SUPABASE_URL');
+final supabaseUrl = (_envUrl.isNotEmpty ? _envUrl : 'https://ijspiqrrqccdsvrlkmol.supabase.co')
+    .replaceAll(RegExp(r'/+$'), '');
+const bucket = 'sync-wird'; // يجب أن يطابق BUCKET في الدالة
+const functionName = 'bright-function'; // اسم الدالة كما تظهر في Supabase > Edge Functions
 const doneText = 'الحمد لله الذي بنعمته تتم الصالحات';
 const postponedBody = 'حان موعد المراجعة المؤجلة. هل راجعت وردك؟';
 
 final plugin = FlutterLocalNotificationsPlugin();
 final actionNotifier = ValueNotifier<String?>(null);
+final logNotifier = ValueNotifier<int>(0); // يتغير مع كل تسجيل إنجاز
+
+// ---------- مواقيت الصلاة ----------
+const reminderDelay = Duration(minutes: 40); // بعد الأذان
+const scheduleDays = 30;
+const defaultCity = 'القاهرة';
+const cities = <String, List<double>>{
+  'القاهرة': [30.0444, 31.2357],
+  'الجيزة': [30.0131, 31.2089],
+  'الإسكندرية': [31.2001, 29.9187],
+  'القليوبية (بنها)': [30.4660, 31.1848],
+  'الدقهلية (المنصورة)': [31.0409, 31.3785],
+  'الشرقية (الزقازيق)': [30.5877, 31.5020],
+  'الغربية (طنطا)': [30.7865, 31.0004],
+  'المنوفية (شبين الكوم)': [30.5547, 31.0124],
+  'كفر الشيخ': [31.1107, 30.9388],
+  'البحيرة (دمنهور)': [31.0364, 30.4694],
+  'دمياط': [31.4165, 31.8133],
+  'بورسعيد': [31.2653, 32.3019],
+  'الإسماعيلية': [30.5965, 32.2715],
+  'السويس': [29.9668, 32.5498],
+  'الفيوم': [29.3084, 30.8428],
+  'بني سويف': [29.0661, 31.0994],
+  'المنيا': [28.0871, 30.7618],
+  'أسيوط': [27.1809, 31.1837],
+  'سوهاج': [26.5591, 31.6957],
+  'قنا': [26.1551, 32.7160],
+  'الأقصر': [25.6872, 32.6396],
+  'أسوان': [24.0889, 32.8998],
+  'البحر الأحمر (الغردقة)': [27.2579, 33.8116],
+  'مطروح': [31.3543, 27.2373],
+  'الوادي الجديد (الخارجة)': [25.4390, 30.5586],
+  'شمال سيناء (العريش)': [31.1316, 33.7984],
+  'جنوب سيناء (الطور)': [28.2417, 33.6222],
+};
+
+// الفجر والظهر والعصر والمغرب فقط؛ العشاء بلا تنبيه.
+List<MapEntry<String, DateTime>> prayersOf(DateTime day, String city) {
+  final c = cities[city] ?? cities[defaultCity]!;
+  final params = CalculationMethod.egyptian.getParameters();
+  params.madhab = Madhab.shafi;
+  final t = PrayerTimes(Coordinates(c[0], c[1]), DateComponents.from(day), params);
+  return [
+    MapEntry('الفجر', t.fajr),
+    MapEntry('الظهر', t.dhuhr),
+    MapEntry('العصر', t.asr),
+    MapEntry('المغرب', t.maghrib),
+  ];
+}
 
 // ---------- الألوان المعتمدة ----------
 class C {
@@ -108,8 +155,7 @@ const androidDetails = AndroidNotificationDetails(
   priority: Priority.max,
   playSound: true,
   sound: RawResourceAndroidNotificationSound('wird_alert'),
-  fullScreenIntent: true,
-  category: AndroidNotificationCategory.alarm,
+  category: AndroidNotificationCategory.reminder,
   visibility: NotificationVisibility.public,
   actions: [
     AndroidNotificationAction('no', 'لا', showsUserInterface: true),
@@ -131,8 +177,7 @@ Future<void> scheduleAll() async {
 }
 
 // يحاول الجدولة الدقيقة أولاً، وإن رفضها النظام يرجع للجدولة غير الدقيقة.
-Future<void> _zs(int id, String title, String body, tz.TZDateTime t,
-    {bool repeatDaily = false}) async {
+Future<void> _zs(int id, String title, String body, tz.TZDateTime t) async {
   Future<void> go(AndroidScheduleMode mode) => plugin.zonedSchedule(
         id,
         title,
@@ -143,7 +188,6 @@ Future<void> _zs(int id, String title, String body, tz.TZDateTime t,
         uiLocalNotificationDateInterpretation:
             UILocalNotificationDateInterpretation.absoluteTime,
         payload: 'wird',
-        matchDateTimeComponents: repeatDaily ? DateTimeComponents.time : null,
       );
   try {
     await go(AndroidScheduleMode.exactAllowWhileIdle);
@@ -155,21 +199,19 @@ Future<void> _zs(int id, String title, String body, tz.TZDateTime t,
 Future<void> _scheduleAllImpl() async {
   final p = await SharedPreferences.getInstance();
   await plugin.cancelAll();
-  final h = p.getInt('h') ?? 6, m = p.getInt('m') ?? 0;
+  final city = p.getString('city') ?? defaultCity;
   final doneDay = p.getString('done');
   final now = tz.TZDateTime.now(tz.local);
-  for (var d = 0; d < 7; d++) {
-    final base = tz.TZDateTime(tz.local, now.year, now.month, now.day + d, h, m);
-    for (var k = 0; k < 5; k++) {
-      final t = base.add(Duration(hours: 2 * k));
+  for (var d = 0; d < scheduleDays; d++) {
+    final day = DateTime(now.year, now.month, now.day + d);
+    if (dayKey(day) == doneDay) continue;
+    final prayers = prayersOf(day, city);
+    for (var k = 0; k < prayers.length; k++) {
+      final t = tz.TZDateTime.fromMillisecondsSinceEpoch(
+          tz.local, prayers[k].value.add(reminderDelay).millisecondsSinceEpoch);
       if (!t.isAfter(now)) continue;
-      if (dayKey(t) == doneDay) continue;
-      await _zs(
-        d * 10 + k,
-        'وردك اليومي',
-        k == 0 ? 'هل راجعت وردك اليومي؟' : 'تذكير: هل راجعت وردك اليومي؟',
-        t,
-      );
+      await _zs(d * 10 + k, 'وردك اليومي',
+          'هل راجعت وردك اليومي؟ (بعد صلاة ${prayers[k].key})', t);
     }
   }
 
@@ -180,17 +222,9 @@ Future<void> _scheduleAllImpl() async {
         tz.TZDateTime.fromMillisecondsSinceEpoch(tz.local, pp));
   }
 
-  // بعد نافذة الأيام السبعة: تذكير يومي متكرر حتى لو لم يُفتح التطبيق أسبوعًا
-  final next = tz.TZDateTime(tz.local, now.year, now.month, now.day + 7, h, m);
-  for (var k = 0; k < 5; k++) {
-    await _zs(
-      700 + k,
-      'وردك اليومي',
-      k == 0 ? 'هل راجعت وردك اليومي؟' : 'تذكير: هل راجعت وردك اليومي؟',
-      next.add(Duration(hours: 2 * k)),
-      repeatDaily: true,
-    );
-  }
+  // تنبيه أخير إن لم يُفتح التطبيق طوال المدة
+  await _zs(800, 'وردك اليومي', 'افتح التطبيق لتستمر تذكيرات الورد.',
+      tz.TZDateTime(tz.local, now.year, now.month, now.day + scheduleDays, 12));
 }
 
 Future<void> postponeTwoHours() async {
@@ -211,6 +245,7 @@ Future<void> recordDone() async {
     days.add(k);
     await p.setStringList('doneDays', days);
   }
+  logNotifier.value++;
   await scheduleAll();
 }
 
@@ -243,83 +278,37 @@ Future<File> audioFile(String day, String name) async {
 // هل ملف اليوم يحوي المسارات الثلاثة؟
 bool dailyComplete(String body) {
   try {
-    if (body.contains('supabase.co')) return false; // ملف قديم من النظام السابق
     return ((jsonDecode(body)['tracks'] as List?)?.length ?? 0) >= 3;
   } catch (_) {
     return false;
   }
 }
 
-// عنوان الصوت: من audio_base_url في config.json، وإن تعذّر نستعمل آخر قيمة محفوظة ثم AUDIO_BASE_URL.
-Future<String> audioBase() async {
-  final p = await SharedPreferences.getInstance();
-  String? base;
-  if (_configUrl.isNotEmpty) {
-    try {
-      final r = await http.get(Uri.parse(_configUrl)).timeout(const Duration(seconds: 15));
-      if (r.statusCode == 200) {
-        final v = jsonDecode(utf8.decode(r.bodyBytes))['audio_base_url'];
-        if (v is String && v.trim().isNotEmpty) base = v.trim();
-      }
-    } catch (_) {}
-  }
-  if (base != null) await p.setString('audioBase', base);
-  base ??= p.getString('audioBase');
-  if (base == null || base.isEmpty) base = _envAudioBase;
-  return base.replaceAll(RegExp(r'/+$'), '');
-}
-
-// يبني قائمة مسارات اليوم: <base>/<التاريخ>/ayat.ogg و tafsir.ogg و hadith.ogg.
-// null = لم يُرفع ورد هذا اليوم بعد. وأي انقطاع اتصال يُرمى كاستثناء.
+// الملف العام أولًا؛ وإن لم يوجد أو كان ناقصًا نطلب من الدالة بناءه الآن
+// (فلا يهم وقت رفع الصوت، ويعمل للأيام السابقة أيضًا).
 Future<String?> fetchDaily(String key) async {
-  final base = await audioBase();
-  if (base.isEmpty) {
-    throw 'لم يُضبط رابط الصوت (CONFIG_URL / AUDIO_BASE_URL) عند بناء التطبيق.';
-  }
-  final tracks = <Map<String, String>>[];
-  for (final t in trackDefs) {
-    final url = '$base/$key/${t['key']}.$audioExt';
-    // طلب مدى صغير بدل HEAD لأن روابط التنزيل الموقّعة قد ترفض HEAD
-    final r = await http
-        .get(Uri.parse(url), headers: {'Range': 'bytes=0-0'})
-        .timeout(const Duration(seconds: 25));
-    if (r.statusCode == 404) return null;
-    tracks.add({'key': t['key']!, 'title': t['title']!, 'url': url});
-  }
-  return jsonEncode({'date': key, 'tracks': tracks});
-}
-
-// ينزّل ملفات اليوم الثلاثة معًا للجهاز ليعمل بعدها بلا إنترنت.
-Future<void> cacheTracks(String key, List tracks) async {
-  for (final t in tracks) {
-    try {
-      final af = await audioFile(key, t['key']);
-      if (!await af.exists()) {
-        final ar = await http.get(Uri.parse(t['url'])).timeout(const Duration(minutes: 3));
-        if (ar.statusCode == 200) await af.writeAsBytes(ar.bodyBytes);
-      }
-    } catch (_) {}
-  }
-}
-
-// يمسح ملفات الأيام الأقدم من 60 يومًا (تُحمَّل مجددًا إن فُتحت).
-Future<void> purgeOld() async {
+  String? body;
+  Object? netErr;
   try {
-    final dir = await getApplicationDocumentsDirectory();
-    final limit = DateTime.now().subtract(const Duration(days: 60));
-    final re = RegExp(r'^wird_(\d{4})-(\d{2})-(\d{2})');
-    await for (final e in dir.list()) {
-      if (e is! File) continue;
-      final m = re.firstMatch(e.uri.pathSegments.last);
-      if (m == null) continue;
-      final d = DateTime(int.parse(m[1]!), int.parse(m[2]!), int.parse(m[3]!));
-      if (d.isBefore(limit)) {
-        try {
-          await e.delete();
-        } catch (_) {}
-      }
-    }
-  } catch (_) {}
+    final r = await http
+        .get(Uri.parse('$supabaseUrl/storage/v1/object/public/$bucket/daily/$key.json'))
+        .timeout(const Duration(seconds: 20));
+    if (r.statusCode == 200) body = utf8.decode(r.bodyBytes);
+  } catch (e) {
+    netErr = e;
+  }
+  if (body != null && dailyComplete(body)) return body;
+  try {
+    final r = await http
+        .get(Uri.parse('$supabaseUrl/functions/v1/$functionName?date=$key'))
+        .timeout(const Duration(seconds: 25));
+    if (r.statusCode == 200) return utf8.decode(r.bodyBytes);
+    netErr = null; // الخادم ردّ (لا ملفات بعد) فليس انقطاع اتصال
+  } catch (e) {
+    netErr ??= e;
+  }
+  if (body == null && netErr != null) throw netErr;
+  return body;
 }
 
 // ---------- بدء التطبيق ----------
@@ -366,13 +355,6 @@ Future<void> setupNotifications() async {
       AndroidFlutterLocalNotificationsPlugin>();
   try {
     await a?.requestNotificationsPermission();
-  } catch (_) {}
-  try {
-    final p = await SharedPreferences.getInstance();
-    if (p.getBool('fsAsked') != true) {
-      await p.setBool('fsAsked', true);
-      await a?.requestFullScreenIntentPermission();
-    }
   } catch (_) {}
   await scheduleAll();
 }
@@ -639,36 +621,14 @@ class HomePage extends StatefulWidget {
 class _HomePageState extends State<HomePage> {
   Map<String, dynamic>? data;
   String status = 'جاري التحميل...';
-  bool done = false;
-  List<MapEntry<String, bool>> log = [];
-
   @override
   void initState() {
     super.initState();
     _load();
   }
 
-  Future<void> _loadLog() async {
-    final p = await SharedPreferences.getInstance();
-    final days = (p.getStringList('doneDays') ?? <String>[]).toSet();
-    final today = DateTime.now();
-    final first = p.getString('first') ?? dayKey(today);
-    final out = <MapEntry<String, bool>>[];
-    for (var i = 0; i < 30; i++) {
-      final k = dayKey(DateTime(today.year, today.month, today.day - i));
-      if (k.compareTo(first) < 0) break;
-      out.add(MapEntry(k, days.contains(k) || (i == 0 && p.getString('done') == k)));
-    }
-    log = out;
-    if (mounted) setState(() {});
-  }
-
   Future<void> _load() async {
-    final p = await SharedPreferences.getInstance();
     final key = dayKey(DateTime.now());
-    done = p.getString('done') == key;
-    purgeOld();
-    await _loadLog();
     final f = await jsonFile(key);
     if (await f.exists()) {
       data = jsonDecode(await f.readAsString());
@@ -686,52 +646,20 @@ class _HomePageState extends State<HomePage> {
         data = jsonDecode(body);
         status = '';
         if (mounted) setState(() {});
-        await cacheTracks(key, (data!['tracks'] as List? ?? []));
+        for (final t in (data!['tracks'] as List? ?? [])) {
+          final af = await audioFile(key, t['key']);
+          if (!await af.exists()) {
+            final ar = await http.get(Uri.parse(t['url']));
+            if (ar.statusCode == 200) await af.writeAsBytes(ar.bodyBytes);
+          }
+        }
       } else if (data == null) {
         status = 'لم يُرفع ورد اليوم بعد.';
       }
     } catch (e) {
-      if (data == null) {
-        status = e is String ? e : 'تعذر الاتصال بالخادم. تأكد من الإنترنت.';
-      }
+      if (data == null) status = 'تعذر الاتصال بالخادم.\n\n$e';
     }
     if (mounted) setState(() {});
-  }
-
-  Future<void> _markDone() async {
-    await recordDone();
-    if (!mounted) return;
-    setState(() => done = true);
-    await _loadLog();
-    if (!mounted) return;
-    ScaffoldMessenger.of(context)
-        .showSnackBar(const SnackBar(content: Text('تقبّل الله منك. تم تسجيل الإنجاز.')));
-  }
-
-  Widget _logCard() {
-    return Container(
-      padding: const EdgeInsets.fromLTRB(18, 16, 18, 4),
-      decoration: BoxDecoration(
-        color: C.card,
-        borderRadius: BorderRadius.circular(18),
-        border: Border.all(color: C.line),
-      ),
-      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        const Text('سجل الإنجاز', style: TextStyle(fontSize: 22, color: C.gold)),
-        const SizedBox(height: 10),
-        for (final e in log)
-          Container(
-            padding: const EdgeInsets.symmetric(vertical: 13),
-            decoration: const BoxDecoration(border: Border(top: BorderSide(color: C.line))),
-            child: Row(children: [
-              Text(e.key, style: const TextStyle(fontSize: 19, color: C.ink)),
-              const Spacer(),
-              Text(e.value ? 'تم √' : 'لم يتم',
-                  style: TextStyle(fontSize: 18, color: e.value ? C.gold : C.mute)),
-            ]),
-          ),
-      ]),
-    );
   }
 
   @override
@@ -762,19 +690,18 @@ class _HomePageState extends State<HomePage> {
                         style: const TextStyle(fontSize: 16, color: C.mute))),
               if (tracks.isNotEmpty) TrackList(day: dayKey(DateTime.now()), tracks: tracks),
               const SizedBox(height: 8),
-              FilledButton(
-                onPressed: done ? null : _markDone,
+              FilledButton.icon(
+                onPressed: () => Navigator.push(
+                    context, MaterialPageRoute(builder: (_) => const MonthlyReviewPage())),
+                icon: const Icon(Icons.calendar_month),
+                label: const Text('مراجعة الإنجاز الشهري',
+                    style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold)),
                 style: FilledButton.styleFrom(
                   backgroundColor: C.gold,
                   foregroundColor: C.bg,
-                  disabledBackgroundColor: C.card,
-                  disabledForegroundColor: C.gold,
                   shape: const StadiumBorder(),
                   padding: const EdgeInsets.all(17),
                 ),
-                child: Text(done ? 'تم تسجيل وردك اليوم ✓' : doneText,
-                    textAlign: TextAlign.center,
-                    style: const TextStyle(fontSize: 20, fontWeight: FontWeight.bold)),
               ),
               const SizedBox(height: 14),
               OutlinedButton.icon(
@@ -789,8 +716,6 @@ class _HomePageState extends State<HomePage> {
                   padding: const EdgeInsets.all(14),
                 ),
               ),
-              const SizedBox(height: 22),
-              _logCard(),
             ],
           ),
           Positioned(
@@ -990,7 +915,6 @@ class _ArchivePageState extends State<ArchivePage> {
         list = (jsonDecode(body)['tracks'] as List?) ?? [];
       } catch (_) {}
     }
-    if (list.isNotEmpty) cacheTracks(k, list);
     setState(() {
       loading = false;
       tracks = list;
@@ -1107,7 +1031,7 @@ class SettingsPage extends StatefulWidget {
 }
 
 class _SettingsPageState extends State<SettingsPage> {
-  TimeOfDay t = const TimeOfDay(hour: 6, minute: 0);
+  String city = defaultCity;
   String mode = 'both';
 
   @override
@@ -1115,7 +1039,7 @@ class _SettingsPageState extends State<SettingsPage> {
     super.initState();
     SharedPreferences.getInstance().then((p) {
       setState(() {
-        t = TimeOfDay(hour: p.getInt('h') ?? 6, minute: p.getInt('m') ?? 0);
+        city = p.getString('city') ?? defaultCity;
         mode = p.getString('mode') ?? 'both';
       });
     });
@@ -1166,18 +1090,27 @@ class _SettingsPageState extends State<SettingsPage> {
         appBar: AppBar(title: const Text('الإعدادات')),
         body: ListView(children: [
           ListTile(
-            title: const Text('وقت بدء التذكير اليومي'),
-            subtitle: Text(t.format(context)),
-            trailing: const Icon(Icons.access_time),
-            onTap: () async {
-              final r = await showTimePicker(context: context, initialTime: t);
-              if (r == null) return;
-              final p = await SharedPreferences.getInstance();
-              await p.setInt('h', r.hour);
-              await p.setInt('m', r.minute);
-              await scheduleAll();
-              setState(() => t = r);
-            },
+            title: const Text('المحافظة (لحساب مواقيت الصلاة)'),
+            subtitle: DropdownButton<String>(
+              isExpanded: true,
+              value: cities.containsKey(city) ? city : defaultCity,
+              items: [for (final n in cities.keys) DropdownMenuItem(value: n, child: Text(n))],
+              onChanged: (v) async {
+                if (v == null) return;
+                setState(() => city = v);
+                final p = await SharedPreferences.getInstance();
+                await p.setString('city', v);
+                await scheduleAll();
+              },
+            ),
+          ),
+          ListTile(
+            title: const Text('تنبيهات اليوم (بعد الأذان بـ40 دقيقة)'),
+            subtitle: Text([
+              for (final e in prayersOf(DateTime.now(), city))
+                '${e.key}: الأذان ${TimeOfDay.fromDateTime(e.value).format(context)}'
+                    ' ← التنبيه ${TimeOfDay.fromDateTime(e.value.add(reminderDelay)).format(context)}'
+            ].join('\n')),
           ),
           const Padding(
             padding: EdgeInsets.fromLTRB(16, 16, 16, 0),
@@ -1206,4 +1139,150 @@ class _SettingsPageState extends State<SettingsPage> {
           ),
         ]),
       );
+}
+
+// ---------- مراجعة الإنجاز الشهري ----------
+
+class MonthlyReviewPage extends StatefulWidget {
+  const MonthlyReviewPage({super.key});
+  @override
+  State<MonthlyReviewPage> createState() => _MonthlyReviewPageState();
+}
+
+class _MonthlyReviewPageState extends State<MonthlyReviewPage> with WidgetsBindingObserver {
+  static const missedColor = Color(0xFFD9826B);
+  Set<String> days = {};
+  String first = dayKey(DateTime.now());
+  bool loaded = false;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    logNotifier.addListener(_load);
+    _load();
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    logNotifier.removeListener(_load);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) _load();
+  }
+
+  Future<void> _load() async {
+    final p = await SharedPreferences.getInstance();
+    final set = (p.getStringList('doneDays') ?? <String>[]).toSet();
+    final f = p.getString('first') ?? dayKey(DateTime.now());
+    if (!mounted) return;
+    setState(() {
+      days = set;
+      first = f;
+      loaded = true;
+    });
+  }
+
+  Widget _stat(String label, int n, Color color) => Expanded(
+        child: Column(children: [
+          Text(arDigits('$n'),
+              style: TextStyle(fontSize: 32, fontWeight: FontWeight.bold, color: color)),
+          Text(label, style: const TextStyle(fontSize: 15, color: C.mute)),
+        ]),
+      );
+
+  String _list(List<int> l) => l.isEmpty ? 'لا يوجد' : arDigits(l.join('، '));
+
+  @override
+  Widget build(BuildContext context) {
+    final now = DateTime.now();
+    final count = DateTime(now.year, now.month + 1, 0).day;
+    final done = <int>[], missed = <int>[], left = <int>[];
+    for (var i = 1; i <= count; i++) {
+      final k = dayKey(DateTime(now.year, now.month, i));
+      if (days.contains(k)) {
+        done.add(i);
+      } else if (i >= now.day) {
+        left.add(i);
+      } else if (k.compareTo(first) >= 0) {
+        missed.add(i);
+      }
+    }
+    final todayDone = days.contains(dayKey(now));
+    // أول الأسبوع السبت
+    final offset = (DateTime(now.year, now.month, 1).weekday + 1) % 7;
+
+    Widget cell(int i) {
+      final isDone = done.contains(i);
+      final isMissed = missed.contains(i);
+      return Container(
+        alignment: Alignment.center,
+        decoration: BoxDecoration(
+          color: isDone ? C.gold : C.card,
+          borderRadius: BorderRadius.circular(10),
+          border: Border.all(
+              color: isMissed ? missedColor : (i == now.day ? C.ink : C.line),
+              width: isMissed || i == now.day ? 2 : 1),
+        ),
+        child: Text(arDigits('$i'),
+            style: TextStyle(
+                fontSize: 16,
+                color: isDone ? C.bg : (isMissed ? missedColor : C.ink))),
+      );
+    }
+
+    return Scaffold(
+      appBar: AppBar(title: const Text('مراجعة الإنجاز الشهري')),
+      body: !loaded
+          ? const Center(child: CircularProgressIndicator())
+          : ListView(padding: const EdgeInsets.all(16), children: [
+              Text(arDigits('${_months[now.month - 1]} ${now.year}'),
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(fontSize: 24, color: C.gold)),
+              const SizedBox(height: 12),
+              Row(children: [
+                _stat('منجز', done.length, C.gold),
+                _stat('فائت', missed.length, missedColor),
+                _stat('متبقٍ', left.length, C.ink),
+              ]),
+              const SizedBox(height: 16),
+              GridView.count(
+                crossAxisCount: 7,
+                shrinkWrap: true,
+                physics: const NeverScrollableScrollPhysics(),
+                mainAxisSpacing: 6,
+                crossAxisSpacing: 6,
+                children: [
+                  for (final w in ['سبت', 'أحد', 'اثن', 'ثلا', 'أربع', 'خمي', 'جمعة'])
+                    Center(child: Text(w, style: const TextStyle(fontSize: 13, color: C.mute))),
+                  for (var i = 0; i < offset; i++) const SizedBox(),
+                  for (var i = 1; i <= count; i++) cell(i),
+                ],
+              ),
+              const SizedBox(height: 16),
+              Text('الأيام الفائتة: ${_list(missed)}',
+                  style: const TextStyle(fontSize: 17, color: missedColor)),
+              const SizedBox(height: 6),
+              Text('الأيام المتبقية: ${_list(left)}',
+                  style: const TextStyle(fontSize: 17, color: C.ink)),
+              const SizedBox(height: 20),
+              FilledButton(
+                onPressed: todayDone ? null : recordDone,
+                style: FilledButton.styleFrom(
+                  backgroundColor: C.gold,
+                  foregroundColor: C.bg,
+                  disabledBackgroundColor: C.card,
+                  disabledForegroundColor: C.gold,
+                  padding: const EdgeInsets.all(16),
+                ),
+                child: Text(todayDone ? 'تم تسجيل ورد اليوم ✓' : 'سجّل إنجاز ورد اليوم',
+                    style: const TextStyle(fontSize: 19)),
+              ),
+            ]),
+    );
+  }
 }
