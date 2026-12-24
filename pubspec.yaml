@@ -13,5 +13,6 @@ dependencies:
   just_audio: ^0.9.40
   flutter_local_notifications: 17.2.4
   timezone: ^0.9.4
+  adhan: ^2.0.0+1
 flutter:
   uses-material-design: true
