@@ -4,6 +4,7 @@ import 'package:adhan/adhan.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
+import 'package:google_fonts/google_fonts.dart';
 import 'package:http/http.dart' as http;
 import 'package:just_audio/just_audio.dart';
 import 'package:path_provider/path_provider.dart';
@@ -93,8 +94,8 @@ String arDate(DateTime d) =>
 class Bismillah extends StatelessWidget {
   const Bismillah({super.key});
   @override
-  Widget build(BuildContext context) => const Text('بسم الله الرحمن الرحيم',
-      textAlign: TextAlign.center, style: TextStyle(color: C.gold, fontSize: 19));
+  Widget build(BuildContext context) => Text('بسم الله الرحمن الرحيم',
+      textAlign: TextAlign.center, style: GoogleFonts.amiri(color: C.gold, fontSize: 22));
 }
 
 class Ornament extends StatelessWidget {
@@ -524,7 +525,7 @@ class WirdApp extends StatelessWidget {
         theme: ThemeData(
           useMaterial3: true,
           brightness: Brightness.dark,
-          fontFamily: 'serif',
+          textTheme: GoogleFonts.cairoTextTheme(ThemeData(brightness: Brightness.dark).textTheme),
           scaffoldBackgroundColor: C.bg,
           colorScheme: const ColorScheme.dark(
             primary: C.gold,
@@ -811,71 +812,236 @@ class _HomePageState extends State<HomePage> {
   Widget build(BuildContext context) {
     final tracks = (data?['tracks'] as List?) ?? [];
     return Scaffold(
-      body: SafeArea(
-        child: Stack(children: [
-          ListView(
-            padding: const EdgeInsets.fromLTRB(20, 20, 20, 24),
-            children: [
-              const Bismillah(),
-              const Ornament(),
-              const SizedBox(height: 6),
-              const Text('ورد اليوم',
-                  textAlign: TextAlign.center,
-                  style: TextStyle(fontSize: 46, fontWeight: FontWeight.bold, color: C.ink)),
-              const SizedBox(height: 4),
-              Text(arDate(DateTime.now()),
-                  textAlign: TextAlign.center,
-                  style: const TextStyle(fontSize: 15, color: C.mute)),
-              const SizedBox(height: 22),
-              if (data == null)
-                Padding(
-                    padding: const EdgeInsets.all(20),
-                    child: Text(status,
+      body: CustomPaint(
+        painter: const StripesPainter(),
+        child: SafeArea(
+          child: Center(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 520),
+              child: Stack(children: [
+                ListView(
+                  padding: const EdgeInsets.fromLTRB(20, 16, 20, 24),
+                  children: [
+                    const Bismillah(),
+                    const Ornament(),
+                    const SizedBox(height: 6),
+                    Text('ورد اليوم',
                         textAlign: TextAlign.center,
-                        style: const TextStyle(fontSize: 16, color: C.mute))),
-              if (tracks.isNotEmpty) TrackList(day: dayKey(DateTime.now()), tracks: tracks),
-              const SizedBox(height: 8),
-              FilledButton.icon(
-                onPressed: () => Navigator.push(
-                    context, MaterialPageRoute(builder: (_) => const MonthlyReviewPage())),
-                icon: const Icon(Icons.calendar_month),
-                label: const Text('مراجعة الإنجاز الشهري',
-                    style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold)),
-                style: FilledButton.styleFrom(
-                  backgroundColor: C.gold,
-                  foregroundColor: C.bg,
-                  shape: const StadiumBorder(),
-                  padding: const EdgeInsets.all(17),
+                        style: GoogleFonts.cairo(
+                            fontSize: 40, height: 1.3, fontWeight: FontWeight.w800, color: C.ink)),
+                    Text('﴿رَبَّنَا تَقَبَّلْ مِنَّا إِنَّكَ أَنتَ السَّمِيعُ الْعَلِيمُ﴾',
+                        textAlign: TextAlign.center,
+                        style: GoogleFonts.amiri(fontSize: 20, color: C.gold)),
+                    const SizedBox(height: 18),
+                    if (data == null)
+                      Padding(
+                          padding: const EdgeInsets.all(20),
+                          child: Text(status,
+                              textAlign: TextAlign.center,
+                              style: const TextStyle(fontSize: 16, color: C.mute))),
+                    if (tracks.isNotEmpty) TrackList(day: dayKey(DateTime.now()), tracks: tracks),
+                    FilledButton.icon(
+                      onPressed: () => Navigator.push(context,
+                          MaterialPageRoute(builder: (_) => const MonthlyReviewPage())),
+                      icon: const Icon(Icons.calendar_today_outlined, size: 20),
+                      label: const Text('مراجعة الإنجاز الشهري',
+                          style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+                      style: FilledButton.styleFrom(
+                        backgroundColor: C.gold,
+                        foregroundColor: C.bg,
+                        elevation: 4,
+                        shape: const StadiumBorder(),
+                        padding: const EdgeInsets.all(14),
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    OutlinedButton.icon(
+                      onPressed: () => Navigator.push(
+                          context, MaterialPageRoute(builder: (_) => const ArchivePage())),
+                      icon: const Icon(Icons.history, size: 20),
+                      label: const Text('ورد يوم سابق', style: TextStyle(fontSize: 18)),
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: C.gold,
+                        side: BorderSide(color: C.gold.withOpacity(0.6)),
+                        shape: const StadiumBorder(),
+                        padding: const EdgeInsets.all(12),
+                      ),
+                    ),
+                    const SizedBox(height: 30),
+                    const Center(
+                        child: SizedBox(
+                            width: 140,
+                            height: 140,
+                            child: CustomPaint(painter: KaabaPainter()))),
+                    const SizedBox(height: 14),
+                    Text('«أحبُّ الأعمالِ إلى اللهِ أدومُها وإنْ قَلَّ»',
+                        textAlign: TextAlign.center,
+                        style: GoogleFonts.amiri(
+                            fontSize: 22, fontWeight: FontWeight.bold, color: C.ink)),
+                    const SizedBox(height: 16),
+                    const HelpBox(),
+                  ],
                 ),
-              ),
-              const SizedBox(height: 14),
-              OutlinedButton.icon(
-                onPressed: () => Navigator.push(
-                    context, MaterialPageRoute(builder: (_) => const ArchivePage())),
-                icon: const Icon(Icons.history, size: 20),
-                label: const Text('ورد يوم سابق', style: TextStyle(fontSize: 18)),
-                style: OutlinedButton.styleFrom(
-                  foregroundColor: C.gold,
-                  side: const BorderSide(color: C.gold),
-                  shape: const StadiumBorder(),
-                  padding: const EdgeInsets.all(14),
+                Positioned(
+                  top: 14,
+                  left: 14,
+                  child: IconButton(
+                    icon: const Icon(Icons.settings_outlined, color: C.gold),
+                    onPressed: () => Navigator.push(
+                        context, MaterialPageRoute(builder: (_) => const SettingsPage())),
+                  ),
                 ),
-              ),
-            ],
-          ),
-          Positioned(
-            top: 0,
-            left: 4,
-            child: IconButton(
-              icon: const Icon(Icons.settings_outlined, color: C.mute),
-              onPressed: () => Navigator.push(
-                  context, MaterialPageRoute(builder: (_) => const SettingsPage())),
+              ]),
             ),
           ),
-        ]),
+        ),
       ),
     );
   }
+}
+
+// خلفية مخططة أفقيًا
+class StripesPainter extends CustomPainter {
+  const StripesPainter();
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    const band = 38.0;
+    for (var y = 0.0; y < size.height; y += band) {
+      final r = Rect.fromLTWH(0, y, size.width, band);
+      canvas.drawRect(
+          r,
+          Paint()
+            ..shader = const LinearGradient(
+              begin: Alignment.topCenter,
+              end: Alignment.bottomCenter,
+              colors: [Color(0xFF0A221D), Color(0xFF123A33), Color(0xFF0A221D)],
+            ).createShader(r));
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant CustomPainter oldDelegate) => false;
+}
+
+// رسم الكعبة المشرفة مع القوس والهلال (مساحة رسم 200×200)
+class KaabaPainter extends CustomPainter {
+  const KaabaPainter();
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    canvas.scale(size.width / 200, size.height / 200);
+
+    Path poly(List<double> v) {
+      final p = Path()..moveTo(v[0], v[1]);
+      for (var i = 2; i < v.length; i += 2) {
+        p.lineTo(v[i], v[i + 1]);
+      }
+      return p..close();
+    }
+
+    void fill(List<double> v, Color c) => canvas.drawPath(poly(v), Paint()..color = c);
+
+    // توهج خلفي
+    final glow = Rect.fromCircle(center: const Offset(100, 115), radius: 110);
+    canvas.drawOval(
+        glow,
+        Paint()
+          ..shader = RadialGradient(colors: [C.gold.withOpacity(0.18), C.gold.withOpacity(0)])
+              .createShader(glow));
+
+    // القوس المتقطع
+    final arch = Path()
+      ..moveTo(8, 195)
+      ..lineTo(8, 92)
+      ..quadraticBezierTo(10, 48, 100, 4)
+      ..quadraticBezierTo(190, 48, 192, 92)
+      ..lineTo(192, 195);
+    final dash = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.2
+      ..color = C.gold.withOpacity(0.55);
+    for (final m in arch.computeMetrics()) {
+      for (var d = 0.0; d < m.length; d += 9) {
+        canvas.drawPath(m.extractPath(d, d + 5), dash);
+      }
+    }
+
+    // الهلال والنجوم
+    final moon = Path()..addOval(Rect.fromCircle(center: const Offset(34, 34), radius: 11));
+    final cut = Path()..addOval(Rect.fromCircle(center: const Offset(40, 29), radius: 10));
+    canvas.drawPath(
+        Path.combine(PathOperation.difference, moon, cut), Paint()..color = C.gold);
+    for (final o in const [Offset(148, 14), Offset(166, 36), Offset(17, 62)]) {
+      canvas.drawCircle(o, 1.8, Paint()..color = C.gold);
+    }
+
+    // المكعب
+    fill([100, 36, 166, 65, 100, 93, 34, 65], const Color(0xFF26252B));
+    fill([34, 65, 100, 93, 100, 187, 34, 158], const Color(0xFF151419));
+    fill([100, 93, 166, 65, 166, 158, 100, 187], const Color(0xFF0C0C10));
+
+    // الحزام الذهبي
+    fill([34, 86, 100, 115, 100, 130, 34, 101], C.gold);
+    fill([100, 115, 166, 86, 166, 101, 100, 130], const Color(0xFFB8923F));
+
+    // الباب
+    fill([118, 132, 142, 121, 142, 166, 118, 177], C.gold);
+    fill([123, 135, 137, 129, 137, 162, 123, 168], const Color(0xFF9C7A30));
+
+    // القاعدة
+    fill([32, 157, 100, 187, 168, 157, 168, 165, 100, 196, 32, 165], const Color(0xFF8D8F8C));
+  }
+
+  @override
+  bool shouldRepaint(covariant CustomPainter oldDelegate) => false;
+}
+
+// شرح استخدام التطبيق (يظهر ويختفي)
+class HelpBox extends StatefulWidget {
+  const HelpBox({super.key});
+  @override
+  State<HelpBox> createState() => _HelpBoxState();
+}
+
+class _HelpBoxState extends State<HelpBox> {
+  bool open = false;
+
+  @override
+  Widget build(BuildContext context) => Column(children: [
+        OutlinedButton(
+          onPressed: () => setState(() => open = !open),
+          style: OutlinedButton.styleFrom(
+              foregroundColor: C.gold,
+              side: const BorderSide(color: C.line),
+              shape: const StadiumBorder()),
+          child: Row(mainAxisSize: MainAxisSize.min, children: [
+            const Icon(Icons.info_outline, size: 18),
+            const SizedBox(width: 6),
+            Text(open ? 'إخفاء شرح استخدام التطبيق' : 'إظهار شرح استخدام التطبيق'),
+            const SizedBox(width: 6),
+            Icon(open ? Icons.keyboard_arrow_down : Icons.keyboard_arrow_up, size: 18),
+          ]),
+        ),
+        if (open)
+          Container(
+            margin: const EdgeInsets.only(top: 12),
+            padding: const EdgeInsets.all(16),
+            decoration: BoxDecoration(
+              color: C.card,
+              borderRadius: BorderRadius.circular(18),
+              border: Border.all(color: C.line),
+            ),
+            child: const Text(
+              '• اضغط زر التشغيل لسماع الآيات ثم التفسير ثم الحديث.\n'
+              '• سجّل إنجاز يومك من «مراجعة الإنجاز الشهري».\n'
+              '• «ورد يوم سابق»: اختر اليوم من التقويم.\n'
+              '• يصلك التذكير بعد الفجر والظهر والعصر والمغرب بـ40 دقيقة.\n'
+              '• اختر محافظتك من الإعدادات (الترس).',
+              style: TextStyle(fontSize: 15, height: 1.9, color: C.ink),
+            ),
+          ),
+      ]);
 }
 
 // ---------- مشغّل مسارات يوم (للرئيسية وللأرشيف) ----------
@@ -944,7 +1110,7 @@ class _TrackListState extends State<TrackList> {
             s.data?.processingState != ProcessingState.completed;
         return Container(
           margin: const EdgeInsets.only(bottom: 14),
-          padding: const EdgeInsets.all(12),
+          padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 14),
           decoration: BoxDecoration(
             color: C.card,
             borderRadius: BorderRadius.circular(18),
@@ -952,7 +1118,8 @@ class _TrackListState extends State<TrackList> {
           ),
           child: Column(children: [
             Row(children: [
-              Text('${t['title']}', style: const TextStyle(fontSize: 24, color: C.ink)),
+              Text('${t['title']}', style: const TextStyle(
+                      fontSize: 20, fontWeight: FontWeight.w600, color: C.ink)),
               const SizedBox(width: 10),
               Expanded(
                 child: t['key'] == 'hadith'
