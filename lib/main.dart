@@ -404,6 +404,67 @@ Future<void> loadTrack(AudioPlayer player, String day, Map t) async {
   await player.setUrl(t['url']);
 }
 
+// ---------- بيانات الورد (من وصف الإصدار في GitHub) ----------
+// سطر واحد في وصف إصدار اليوم، مثل: البقرة 1-20  أو  البقرة 1
+const releasesApi = 'https://api.github.com/repos/gamalghonemy1-bot/wird_el_youm/releases';
+final infoNotifier = ValueNotifier<Map<String, String>>({}); // التاريخ -> الوصف
+DateTime? _infoFetched;
+
+class WirdInfo {
+  final String surah;
+  final String from;
+  final String? to;
+  const WirdInfo(this.surah, this.from, this.to);
+  String get range => arDigits(to == null ? 'من $from إلى' : 'من $from إلى $to');
+  String get full => 'سورة $surah - الآيات $range';
+}
+
+final _infoLine = RegExp(
+    r'^(?:سورة\s+)?([^0-9]+?)\s*[:\-]?\s+(?:(?:الآيات|من)\s+)*([0-9]+)(?:\s*(?:-|–|—|إلى|الى)\s*([0-9]+)?)?$');
+
+WirdInfo? parseInfo(String? body) {
+  if (body == null) return null;
+  for (var line in body.split('\n')) {
+    for (var i = 0; i < 10; i++) {
+      line = line.replaceAll('٠١٢٣٤٥٦٧٨٩'[i], '$i');
+    }
+    line = line.replaceAll(RegExp('[\u200e\u200f\u202a-\u202e\u2066-\u2069]'), '').trim();
+    final m = _infoLine.firstMatch(line);
+    if (m != null) return WirdInfo(m.group(1)!.trim(), m.group(2)!, m.group(3));
+  }
+  return null;
+}
+
+Future<void> loadInfo() async {
+  try {
+    final p = await SharedPreferences.getInstance();
+    final all = <String, String>{...infoNotifier.value};
+    final saved = p.getString('info');
+    if (saved != null) {
+      all.addAll(Map<String, String>.from(jsonDecode(saved)));
+      infoNotifier.value = {...all};
+    }
+    // حد GitHub بدون تسجيل دخول 60 طلبًا في الساعة
+    final last = _infoFetched;
+    if (last != null && DateTime.now().difference(last).inMinutes < 2) return;
+    for (var page = 1; page <= 5; page++) {
+      final r = await http
+          .get(Uri.parse('$releasesApi?per_page=100&page=$page'))
+          .timeout(const Duration(seconds: 15));
+      if (r.statusCode != 200) return;
+      final list = jsonDecode(utf8.decode(r.bodyBytes)) as List;
+      for (final e in list) {
+        final tag = e['tag_name'];
+        if (tag is String) all[tag] = (e['body'] ?? '').toString();
+      }
+      if (list.length < 100) break;
+    }
+    _infoFetched = DateTime.now();
+    await p.setString('info', jsonEncode(all));
+    infoNotifier.value = {...all};
+  } catch (_) {}
+}
+
 // ---------- بدء التطبيق ----------
 
 Future<void> main() async {
@@ -713,6 +774,7 @@ class _HomePageState extends State<HomePage> {
   void initState() {
     super.initState();
     cleanupOldDays();
+    loadInfo();
     _load();
   }
 
@@ -890,9 +952,19 @@ class _TrackListState extends State<TrackList> {
           ),
           child: Column(children: [
             Row(children: [
+              Text('${t['title']}', style: const TextStyle(fontSize: 24, color: C.ink)),
+              const SizedBox(width: 10),
               Expanded(
-                child: Text('${t['title']}',
-                    style: const TextStyle(fontSize: 24, color: C.ink)),
+                child: t['key'] == 'hadith'
+                    ? const SizedBox()
+                    : ValueListenableBuilder<Map<String, String>>(
+                        valueListenable: infoNotifier,
+                        builder: (_, all, __) {
+                          final info = parseInfo(all[widget.day]);
+                          return Text(info == null ? '' : '(${info.full})',
+                              style: const TextStyle(fontSize: 14, color: C.gold));
+                        },
+                      ),
               ),
               InkWell(
                 customBorder: const CircleBorder(),
@@ -950,6 +1022,57 @@ const arabicMonths = [
 ];
 const firstArchiveYear = 2025;
 
+// شبكة تقويم شهرية، أول الأسبوع السبت
+class MonthGrid extends StatelessWidget {
+  final int year, month;
+  final Widget Function(int day) cell;
+  const MonthGrid({super.key, required this.year, required this.month, required this.cell});
+
+  @override
+  Widget build(BuildContext context) {
+    final count = DateTime(year, month + 1, 0).day;
+    final offset = (DateTime(year, month, 1).weekday + 1) % 7;
+    return Column(children: [
+      Row(children: [
+        for (final w in ['سبت', 'أحد', 'اثن', 'ثلا', 'أربع', 'خمي', 'جمعة'])
+          Expanded(
+              child: Center(child: Text(w, style: const TextStyle(fontSize: 13, color: C.mute)))),
+      ]),
+      const SizedBox(height: 6),
+      GridView.builder(
+        shrinkWrap: true,
+        physics: const NeverScrollableScrollPhysics(),
+        gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+            crossAxisCount: 7, mainAxisExtent: 84, mainAxisSpacing: 4, crossAxisSpacing: 4),
+        itemCount: offset + count,
+        itemBuilder: (_, i) => i < offset ? const SizedBox() : cell(i - offset + 1),
+      ),
+    ]);
+  }
+}
+
+// محتوى مربع اليوم: رقم اليوم ثم السورة والآيات
+class DayContent extends StatelessWidget {
+  final int day;
+  final WirdInfo? info;
+  final Color color;
+  const DayContent({super.key, required this.day, required this.info, required this.color});
+
+  Widget _fit(String text, double size) => FittedBox(
+      fit: BoxFit.scaleDown,
+      child: Text(text, maxLines: 1, style: TextStyle(fontSize: size, color: color)));
+
+  @override
+  Widget build(BuildContext context) => Padding(
+        padding: const EdgeInsets.all(2),
+        child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
+          _fit(arDigits('$day'), 16),
+          if (info != null) _fit(info!.surah, 13),
+          if (info != null) _fit(info!.range, 11),
+        ]),
+      );
+}
+
 class ArchivePage extends StatefulWidget {
   const ArchivePage({super.key});
   @override
@@ -957,28 +1080,29 @@ class ArchivePage extends StatefulWidget {
 }
 
 class _ArchivePageState extends State<ArchivePage> {
-  late int y, m, d;
+  late int y, m, d; // الشهر المعروض واليوم المختار
+  late String selected;
   List tracks = [];
   String status = '';
   bool loading = true;
-  int _req = 0; // لتجاهل رد قديم إذا غيّر المستخدم التاريخ بسرعة
+  int _req = 0; // لتجاهل رد قديم إذا غيّر المستخدم اليوم بسرعة
+  final _result = GlobalKey();
 
   @override
   void initState() {
     super.initState();
-    final n = DateTime.now(); // الافتراضي: اليوم الحالي
+    final n = DateTime.now();
     y = n.year;
     m = n.month;
     d = n.day;
+    selected = dayKey(n);
+    loadInfo();
     WidgetsBinding.instance.addPostFrameCallback((_) => _load());
   }
 
-  String get key => '$y-${two(m)}-${two(d)}';
-  int get _maxDay => DateTime(y, m + 1, 0).day;
-
   Future<void> _load() async {
     final req = ++_req;
-    final k = key;
+    final k = selected;
     setState(() {
       loading = true;
       status = '';
@@ -1020,97 +1144,90 @@ class _ArchivePageState extends State<ArchivePage> {
     });
   }
 
-  Widget _drop(String label, int value, List<DropdownMenuItem<int>> items,
-      ValueChanged<int?> onChanged) {
-    return InputDecorator(
-      decoration: InputDecoration(
-        labelText: label,
-        border: const OutlineInputBorder(),
-        contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
-      ),
-      child: DropdownButtonHideUnderline(
-        child: DropdownButton<int>(
-          isExpanded: true,
-          value: value,
-          items: items,
-          onChanged: onChanged,
-        ),
-      ),
-    );
+  Future<void> _pick(int day) async {
+    setState(() {
+      d = day;
+      selected = dayKey(DateTime(y, m, day));
+    });
+    await _load();
+    if (!mounted) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      final c = _result.currentContext;
+      if (c != null) Scrollable.ensureVisible(c, duration: const Duration(milliseconds: 300));
+    });
   }
+
+  void _move(int step) => setState(() {
+        final n = DateTime(y, m + step);
+        y = n.year;
+        m = n.month;
+      });
 
   @override
   Widget build(BuildContext context) {
-    final years = <int>{for (var i = firstArchiveYear; i <= DateTime.now().year; i++) i, y}
-        .toList()
-      ..sort();
+    final now = DateTime.now();
+    final canNext = y < now.year || (y == now.year && m < now.month);
+    final canPrev = y > firstArchiveYear || m > 1;
     return Scaffold(
       appBar: AppBar(title: const Text('ورد يوم سابق')),
-      body: ListView(
-        padding: const EdgeInsets.all(16),
-        children: [
+      body: SingleChildScrollView(
+        padding: const EdgeInsets.all(12),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
           Row(children: [
+            TextButton(
+                onPressed: canPrev ? () => _move(-1) : null, child: const Text('السابق')),
             Expanded(
-              flex: 2,
-              child: _drop(
-                'اليوم',
-                d,
-                [for (var i = 1; i <= _maxDay; i++) DropdownMenuItem(value: i, child: Text('$i'))],
-                (v) {
-                  setState(() => d = v!);
-                  _load();
-                },
-              ),
+              child: Text(arDigits('${arabicMonths[m - 1]} $y'),
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(fontSize: 22, color: C.gold)),
             ),
-            const SizedBox(width: 8),
-            Expanded(
-              flex: 3,
-              child: _drop(
-                'الشهر',
-                m,
-                [
-                  for (var i = 0; i < 12; i++)
-                    DropdownMenuItem(value: i + 1, child: Text(arabicMonths[i]))
-                ],
-                (v) {
-                  setState(() {
-                    m = v!;
-                    if (d > _maxDay) d = _maxDay;
-                  });
-                  _load();
-                },
-              ),
-            ),
-            const SizedBox(width: 8),
-            Expanded(
-              flex: 3,
-              child: _drop(
-                'السنة',
-                y,
-                [for (final yr in years) DropdownMenuItem(value: yr, child: Text('$yr'))],
-                (v) {
-                  setState(() {
-                    y = v!;
-                    if (d > _maxDay) d = _maxDay;
-                  });
-                  _load();
-                },
-              ),
-            ),
+            TextButton(onPressed: canNext ? () => _move(1) : null, child: const Text('التالي')),
           ]),
+          const SizedBox(height: 10),
+          ValueListenableBuilder<Map<String, String>>(
+            valueListenable: infoNotifier,
+            builder: (_, all, __) => MonthGrid(
+              year: y,
+              month: m,
+              cell: (i) {
+                final k = dayKey(DateTime(y, m, i));
+                final future = k.compareTo(dayKey(now)) > 0;
+                final isSel = k == selected;
+                final info = parseInfo(all[k]);
+                return InkWell(
+                  borderRadius: BorderRadius.circular(10),
+                  onTap: future ? null : () => _pick(i),
+                  child: Container(
+                    decoration: BoxDecoration(
+                      color: isSel ? C.gold : C.card,
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(color: info != null ? C.gold : C.line),
+                    ),
+                    child: DayContent(
+                        day: i,
+                        info: info,
+                        color: isSel ? C.bg : (future ? C.line : C.ink)),
+                  ),
+                );
+              },
+            ),
+          ),
           const SizedBox(height: 16),
-          if (loading)
-            const Padding(
-                padding: EdgeInsets.all(24),
-                child: Center(child: CircularProgressIndicator()))
-          else if (tracks.isEmpty)
-            Padding(
-                padding: const EdgeInsets.all(20),
-                child: Text(status,
-                    textAlign: TextAlign.center, style: const TextStyle(fontSize: 16)))
-          else
-            TrackList(key: ValueKey(key), day: key, tracks: tracks),
-        ],
+          Column(key: _result, children: [
+            Text(arDate(DateTime.parse(selected)),
+                style: const TextStyle(fontSize: 16, color: C.mute)),
+            const SizedBox(height: 10),
+            if (loading)
+              const Padding(padding: EdgeInsets.all(24), child: CircularProgressIndicator())
+            else if (tracks.isEmpty)
+              Padding(
+                  padding: const EdgeInsets.all(20),
+                  child: Text(status,
+                      textAlign: TextAlign.center, style: const TextStyle(fontSize: 16)))
+            else
+              TrackList(key: ValueKey(selected), day: selected, tracks: tracks),
+          ]),
+        ]),
       ),
     );
   }
@@ -1254,6 +1371,8 @@ class _MonthlyReviewPageState extends State<MonthlyReviewPage> with WidgetsBindi
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     logNotifier.addListener(_load);
+    infoNotifier.addListener(_refresh);
+    loadInfo();
     _load();
   }
 
@@ -1261,6 +1380,7 @@ class _MonthlyReviewPageState extends State<MonthlyReviewPage> with WidgetsBindi
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     logNotifier.removeListener(_load);
+    infoNotifier.removeListener(_refresh);
     super.dispose();
   }
 
@@ -1281,6 +1401,10 @@ class _MonthlyReviewPageState extends State<MonthlyReviewPage> with WidgetsBindi
     });
   }
 
+  void _refresh() {
+    if (mounted) setState(() {});
+  }
+
   Widget _stat(String label, int n, Color color) => Expanded(
         child: Column(children: [
           Text(arDigits('$n'),
@@ -1288,8 +1412,6 @@ class _MonthlyReviewPageState extends State<MonthlyReviewPage> with WidgetsBindi
           Text(label, style: const TextStyle(fontSize: 15, color: C.mute)),
         ]),
       );
-
-  String _list(List<int> l) => l.isEmpty ? 'لا يوجد' : arDigits(l.join('، '));
 
   @override
   Widget build(BuildContext context) {
@@ -1307,14 +1429,10 @@ class _MonthlyReviewPageState extends State<MonthlyReviewPage> with WidgetsBindi
       }
     }
     final todayDone = days.contains(dayKey(now));
-    // أول الأسبوع السبت
-    final offset = (DateTime(now.year, now.month, 1).weekday + 1) % 7;
-
     Widget cell(int i) {
       final isDone = done.contains(i);
       final isMissed = missed.contains(i);
       return Container(
-        alignment: Alignment.center,
         decoration: BoxDecoration(
           color: isDone ? C.gold : C.card,
           borderRadius: BorderRadius.circular(10),
@@ -1322,10 +1440,10 @@ class _MonthlyReviewPageState extends State<MonthlyReviewPage> with WidgetsBindi
               color: isMissed ? missedColor : (i == now.day ? C.ink : C.line),
               width: isMissed || i == now.day ? 2 : 1),
         ),
-        child: Text(arDigits('$i'),
-            style: TextStyle(
-                fontSize: 16,
-                color: isDone ? C.bg : (isMissed ? missedColor : C.ink))),
+        child: DayContent(
+            day: i,
+            info: parseInfo(infoNotifier.value[dayKey(DateTime(now.year, now.month, i))]),
+            color: isDone ? C.bg : (isMissed ? missedColor : C.ink)),
       );
     }
 
@@ -1344,25 +1462,7 @@ class _MonthlyReviewPageState extends State<MonthlyReviewPage> with WidgetsBindi
                 _stat('متبقٍ', left.length, C.ink),
               ]),
               const SizedBox(height: 16),
-              GridView.count(
-                crossAxisCount: 7,
-                shrinkWrap: true,
-                physics: const NeverScrollableScrollPhysics(),
-                mainAxisSpacing: 6,
-                crossAxisSpacing: 6,
-                children: [
-                  for (final w in ['سبت', 'أحد', 'اثن', 'ثلا', 'أربع', 'خمي', 'جمعة'])
-                    Center(child: Text(w, style: const TextStyle(fontSize: 13, color: C.mute))),
-                  for (var i = 0; i < offset; i++) const SizedBox(),
-                  for (var i = 1; i <= count; i++) cell(i),
-                ],
-              ),
-              const SizedBox(height: 16),
-              Text('الأيام الفائتة: ${_list(missed)}',
-                  style: const TextStyle(fontSize: 17, color: missedColor)),
-              const SizedBox(height: 6),
-              Text('الأيام المتبقية: ${_list(left)}',
-                  style: const TextStyle(fontSize: 17, color: C.ink)),
+              MonthGrid(year: now.year, month: now.month, cell: cell),
               const SizedBox(height: 20),
               FilledButton(
                 onPressed: todayDone ? null : recordDone,
